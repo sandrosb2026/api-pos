@@ -1,0 +1,402 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "ASA-POS API",
+    "version": "1.0.0",
+    "description": "API Orquestradora para processar transações de POS em conformidade com Clean Architecture e SOLID."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Servidor Local de Desenvolvimento"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Verifica a saúde do serviço (Liveness/Readiness)",
+        "description": "Retorna o status atual do servidor e uptime.",
+        "responses": {
+          "200": {
+            "description": "Servidor saudável",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "UP"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "example": "2026-07-01T16:31:19.205Z"
+                    },
+                    "uptime": {
+                      "type": "number",
+                      "example": 45.2
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pos/transactions/authorize": {
+      "post": {
+        "summary": "Autorizar transação POS",
+        "description": "Valida os dados e solicita a autorização da transação através de um gateway externo.",
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "description": "Identificador único da requisição para rastreabilidade. Se não enviado, a API gerará um automaticamente.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Signature",
+            "in": "header",
+            "required": true,
+            "description": "Assinatura HMAC SHA-256 do payload. Gerada com: HMAC-SHA256(secret, timestamp + '.' + JSON.stringify(body))",
+            "schema": { "type": "string", "example": "a4f3b1c2d..." }
+          },
+          {
+            "name": "X-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Timestamp Unix em milissegundos no momento do envio. Requisições com diferença superior a 5 minutos serão rejeitadas.",
+            "schema": { "type": "string", "example": "1719852200000" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "nsu",
+                  "amount",
+                  "terminalId"
+                ],
+                "properties": {
+                  "nsu": {
+                    "type": "string",
+                    "description": "Número Sequencial Único fornecido pelo terminal",
+                    "example": "123456"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "description": "Valor da transação POS",
+                    "example": 199.90
+                  },
+                  "terminalId": {
+                    "type": "string",
+                    "description": "Identificador único do terminal POS",
+                    "example": "T-1000"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transação autorizada com sucesso",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "nsu": {
+                      "type": "string",
+                      "example": "123456"
+                    },
+                    "amount": {
+                      "type": "number",
+                      "example": 199.90
+                    },
+                    "terminalId": {
+                      "type": "string",
+                      "example": "T-1000"
+                    },
+                    "transactionId": {
+                      "type": "string",
+                      "example": "01HZX...ABC"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Dados da requisição inválidos (Erro de Validação Zod)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "example": "amount"
+                          },
+                          "message": {
+                            "type": "string",
+                            "example": "O campo amount deve ser um valor positivo."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Falha de autenticação HMAC (assinatura inválida, timestamp expirado ou cabeçalhos ausentes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "example": "Unauthorized"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Assinatura HMAC inválida. Verifique o cabeçalho X-Signature."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Tempo limite excedido para processar a transação (SLA de 200ms por padrão)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "number",
+                      "example": 504
+                    },
+                    "error": {
+                      "type": "string",
+                      "example": "Gateway Timeout"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "O tempo limite de 200ms para processar a transação foi atingido."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pos/transactions/confirm": {
+      "post": {
+        "summary": "Confirmar transação POS",
+        "description": "Confirma uma transação previamente autorizada. Endpoint idempotente: requisições repetidas para a mesma transação retornarão 204 No Content sem causar efeitos duplicados.",
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "description": "Identificador único da requisição para rastreabilidade.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Signature",
+            "in": "header",
+            "required": true,
+            "description": "Assinatura HMAC SHA-256 do payload.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Timestamp Unix em milissegundos no momento do envio.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "transactionId"
+                ],
+                "properties": {
+                  "transactionId": {
+                    "type": "string",
+                    "description": "Identificador único da transação gerado pela autorização",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Transação confirmada com sucesso (ou confirmação idempotente)"
+          },
+          "400": {
+            "description": "Dados da requisição inválidos (Erro de Validação Zod)"
+          },
+          "401": {
+            "description": "Falha de autenticação HMAC (assinatura inválida ou timestamp expirado)"
+          },
+          "404": {
+            "description": "Transação não encontrada para confirmação"
+          },
+          "503": {
+            "description": "Serviço Indisponível (Circuit Breaker OPEN)"
+          },
+          "504": {
+            "description": "Tempo limite excedido para processar a transação"
+          }
+        }
+      }
+    },
+    "/v1/pos/transactions/void": {
+      "post": {
+        "summary": "Desfazer transação POS (Void)",
+        "description": "Desfaz (void) uma transação previamente autorizada. Endpoint idempotente. Suporta busca por `transactionId` ou pela combinação de `nsu` e `terminalId`.",
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "description": "Identificador único da requisição para rastreabilidade.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Signature",
+            "in": "header",
+            "required": true,
+            "description": "Assinatura HMAC SHA-256 do payload.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "X-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Timestamp Unix em milissegundos no momento do envio.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Você deve enviar `transactionId` OU a dupla `nsu` e `terminalId`.",
+                "properties": {
+                  "transactionId": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                  },
+                  "nsu": {
+                    "type": "string",
+                    "example": "123456"
+                  },
+                  "terminalId": {
+                    "type": "string",
+                    "example": "T-1000"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Transação desfeita com sucesso (ou já desfeita de forma idempotente)"
+          },
+          "400": {
+            "description": "Dados da requisição inválidos (nem transactionId nem dupla nsu+terminalId presentes)"
+          },
+          "401": {
+            "description": "Falha de autenticação HMAC"
+          },
+          "404": {
+            "description": "Transação não encontrada"
+          },
+          "429": {
+            "description": "Muitas requisições (Bulkhead limit excedido)"
+          },
+          "503": {
+            "description": "Serviço Indisponível (Circuit Breaker OPEN)"
+          },
+          "504": {
+            "description": "Tempo limite excedido para processar a transação"
+          }
+        }
+      }
+    },
+    "/dev/troubleshooting/gen-hmac": {
+      "post": {
+        "summary": "Gerar Headers HMAC (Apenas Dev)",
+        "description": "Gera os cabeçalhos X-Timestamp e X-Signature para facilitar os testes. **Aviso**: Endpoint disponível apenas quando NODE_ENV !== 'production'.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Qualquer payload JSON (Autorização ou Confirmação)"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Headers gerados com sucesso",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headers": {
+                      "type": "object",
+                      "properties": {
+                        "X-Timestamp": { "type": "string" },
+                        "X-Signature": { "type": "string" }
+                      }
+                    },
+                    "debug": {
+                      "type": "object",
+                      "properties": {
+                        "payloadUsed": { "type": "string" },
+                        "expiresAt": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
